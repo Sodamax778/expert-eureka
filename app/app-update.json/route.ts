@@ -1,9 +1,16 @@
-import version from "./version.json";
-import siteVersion from "./site-version.json";
+// Public APK distribution is disabled. Keep webpage features independent.
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-export function GET(request: Request) {
-  const channel = new URL(request.url).searchParams.get("channel");
-  const headers = { "Cache-Control": "no-store" };
-  if (channel === "site-debug") return new Response(null, { status: 404, headers });
-  return Response.json(channel === "site" ? siteVersion : version, { headers });
+const headers = {
+  "Cache-Control": "no-store, max-age=0",
+  "X-Content-Type-Options": "nosniff",
+};
+
+export function GET() {
+  return new Response(null, { status: 404, headers });
+}
+
+export function HEAD() {
+  return GET();
 }
