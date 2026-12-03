@@ -1,3 +1,4 @@
+import { normalizeWereadSkillKey, WereadAuthenticationError } from "./weread-auth";
 import { NextResponse } from "next/server";
 import { isValidWereadSkillKey } from "./weread";
 
@@ -68,7 +69,7 @@ export function enforceRateLimit(
 export function getWereadSkillKeyFromRequest(request: Request) {
   const authorization = request.headers.get("authorization") || "";
   const skillKey = authorization.startsWith("Bearer ")
-    ? authorization.slice("Bearer ".length).trim()
+    ? normalizeWereadSkillKey(authorization.slice("Bearer ".length))
     : "";
   if (!isValidWereadSkillKey(skillKey)) {
     throw new RequestError("请先在当前浏览器装载有效的微信读书 Skill Key。", 401);
@@ -85,6 +86,7 @@ export function privateJson(body: unknown, init: ResponseInit = {}) {
 }
 
 export function errorJson(error: unknown, fallback: string) {
+  if (error instanceof WereadAuthenticationError) return privateJson({ ok: false, error: error.message, code: error.code }, { status: 401 });
   if (error instanceof RequestError) {
     return privateJson({ ok: false, error: error.message }, { status: error.status });
   }

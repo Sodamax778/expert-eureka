@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeWereadSkillKey } from "./weread-auth";
 import { builtInFonts, type FontOption } from "./font-catalog";
 
 const WEREAD_KEY_STORAGE = "shubing-weread-skill-key";
@@ -165,9 +166,9 @@ function arrayBufferToBase64(buffer: ArrayBuffer) {
 }
 
 export function getWereadSkillKey() {
-  const currentKey = window.localStorage.getItem(WEREAD_KEY_STORAGE)?.trim();
+  const currentKey = normalizeWereadSkillKey(window.localStorage.getItem(WEREAD_KEY_STORAGE) || "");
   if (currentKey) return currentKey;
-  const legacyKey = window.localStorage.getItem(LEGACY_WEREAD_KEY_STORAGE)?.trim() || "";
+  const legacyKey = normalizeWereadSkillKey(window.localStorage.getItem(LEGACY_WEREAD_KEY_STORAGE) || "");
   if (legacyKey) {
     window.localStorage.setItem(WEREAD_KEY_STORAGE, legacyKey);
     window.localStorage.removeItem(LEGACY_WEREAD_KEY_STORAGE);
@@ -176,7 +177,7 @@ export function getWereadSkillKey() {
 }
 
 export function setWereadSkillKey(skillKey: string) {
-  window.localStorage.setItem(WEREAD_KEY_STORAGE, skillKey.trim());
+  window.localStorage.setItem(WEREAD_KEY_STORAGE, normalizeWereadSkillKey(skillKey));
   window.localStorage.removeItem(LEGACY_WEREAD_KEY_STORAGE);
   window.dispatchEvent(new Event("weread-connection-changed"));
 }
@@ -187,13 +188,21 @@ export function clearWereadSkillKey() {
   window.dispatchEvent(new Event("weread-connection-changed"));
 }
 
+export function invalidateWereadSkillKey(failedKey: string) {
+  if (!failedKey || getWereadSkillKey() !== normalizeWereadSkillKey(failedKey)) return false;
+  clearWereadSkillKey();
+  window.dispatchEvent(new Event("weread-connection-invalid"));
+  return true;
+}
+
 export function wereadKeyHint(skillKey: string) {
   if (!skillKey) return "";
   return `${skillKey.slice(0, 8)}...${skillKey.slice(-4)}`;
 }
 
 export function wereadAuthorizationHeaders(skillKey = getWereadSkillKey()): Record<string, string> {
-  return skillKey ? { Authorization: `Bearer ${skillKey}` } : {};
+  const normalized = normalizeWereadSkillKey(skillKey);
+  return normalized ? { Authorization: `Bearer ${normalized}` } : {};
 }
 
 export async function listLocalFontOptions() {

@@ -1,7 +1,10 @@
+import { normalizeWereadSkillKey, WereadAuthenticationError } from "./weread-auth";
+export { isValidWereadSkillKey } from "./weread-auth";
+
 import type { WereadSnapshot } from "./mock-weread";
 
 const WEREAD_GATEWAY = "https://i.weread.qq.com/api/agent/gateway";
-const SKILL_VERSION = "1.0.5";
+const SKILL_VERSION = "1.0.6";
 const CHINA_TIME_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 // 微信读书 Skill 共用一个网关，具体能力由请求体中的 api_name 区分。
@@ -126,68 +129,37 @@ export async function callWereadGatewayWithKey<T extends GatewayResponse>(
   apiName: string,
   params: Record<string, unknown> = {}
 ) {
-  if (!apiKey) {
-    throw new Error("还没有保存微信读书 skillKey。");
-  }
-
-  const body: GatewayBody = {
-    api_name: apiName,
-    ...params,
-    skill_version: SKILL_VERSION
-  };
-
+  apiKey = normalizeWereadSkillKey(apiKey);
+  if (!apiKey) throw new WereadAuthenticationError();
+  const body: GatewayBody = { ...params, api_name: apiName, skill_version: SKILL_VERSION };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), WEREAD_REQUEST_TIMEOUT_MS);
-  let response: Response;
   try {
-    response = await fetch(WEREAD_GATEWAY, {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal
+    const response = await fetch(WEREAD_GATEWAY, {
+      method: "POST", cache: "no-store",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: controller.signal
     });
+    const responseBody = await response.text();
+    let data: T | undefined;
+    try { data = JSON.parse(responseBody) as T; } catch { /* Report a safe error below. */ }
+    if (response.status === 401 || Number(data?.errcode) === -2013) throw new WereadAuthenticationError();
+    if (!response.ok) throw new Error(response.status === 429 ? "微信读书请求过于频繁，请稍后重试。" : "微信读书服务暂时不可用，请稍后重试。");
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("微信读书服务返回的数据格式异常，请稍后重试。");
+    if (typeof data.errcode === "number" && data.errcode !== 0) throw new Error("微信读书暂时无法返回数据，请稍后重试。");
+    // upgrade_info is advisory: successful business data remains usable.
+    return data;
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("微信读书数据请求超时，请稍后重试。");
-    }
+    if (error instanceof WereadAuthenticationError) throw error;
+    if (error instanceof Error && error.name === "AbortError") throw new Error("微信读书数据请求超时，请稍后重试。");
+    if (error instanceof TypeError) throw new Error("暂时无法连接微信读书，请检查网络后重试。");
     throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  const responseBody = await response.text();
-  const returnedHtml = /^\s*(?:<!doctype\s+html|<html\b)/i.test(responseBody);
-  if (!response.ok) {
-    const detail = returnedHtml ? "上游服务暂时返回异常页面" : responseBody.slice(0, 300);
-    throw new Error(`微信读书 skill 调用失败：${response.status} ${detail}`);
-  }
-
-  let data: T;
-  try {
-    data = JSON.parse(responseBody) as T;
-  } catch {
-    throw new Error(
-      returnedHtml
-        ? "微信读书服务暂时返回了异常页面，请稍后重试。"
-        : "微信读书服务返回的数据格式异常，请稍后重试。"
-    );
-  }
-  if (data.upgrade_info?.message) {
-    throw new Error(`微信读书 skill 需要升级：${data.upgrade_info.message}`);
-  }
-  if (typeof data.errcode === "number" && data.errcode !== 0) {
-    throw new Error(data.errmsg || `微信读书返回错误：${data.errcode}`);
-  }
-
-  return data;
+  } finally { clearTimeout(timeout); }
 }
 
-export function isValidWereadSkillKey(skillKey: string) {
-  return /^wrk-[A-Za-z0-9_-]{8,}$/.test(skillKey.trim());
+function optionalWereadData(error: unknown): null {
+  if (error instanceof WereadAuthenticationError) throw error;
+  return null;
 }
 
 function countFromReadStat(readStat: ReadDataDetail["readStat"], name: string) {
@@ -343,7 +315,7 @@ async function getReadDataSnapshot(
 export async function getMonthlyReceiptSnapshot(skillKey: string, requestedMonth?: string) {
   const [base, shelf] = await Promise.all([
     getReadDataSnapshot(skillKey, "monthly", requestedMonth),
-    getBookshelfSnapshot(skillKey).catch(() => null)
+    getBookshelfSnapshot(skillKey).catch(optionalWereadData)
   ]);
   if (!shelf || base.topBookDetails.length >= base.bookCount) return base;
 
@@ -385,8 +357,8 @@ export async function getWeeklyReceiptSnapshot(skillKey: string, requestedWeekSt
   const selectedWeekStart = chinaWeekStartFromDateKey(requestedWeekStart);
   const base = await getReadDataSnapshot(skillKey, "weekly", undefined, requestedWeekStart);
   const [shelf, notebooks] = await Promise.all([
-    getBookshelfSnapshot(skillKey).catch(() => null),
-    callWereadGatewayWithKey<UserNotebooks>(skillKey, "/user/notebooks", { count: 20 }).catch(() => null)
+    getBookshelfSnapshot(skillKey).catch(optionalWereadData),
+    callWereadGatewayWithKey<UserNotebooks>(skillKey, "/user/notebooks", { count: 20 }).catch(optionalWereadData)
   ]);
   const recentBooks =
     shelf?.books
@@ -435,10 +407,10 @@ export async function getWeeklyReceiptSnapshot(skillKey: string, requestedWeekSt
       );
       const [highlights, progress] = await Promise.all([
         book.bookId
-          ? callWereadGatewayWithKey<BookmarkList>(skillKey, "/book/bookmarklist", { bookId: book.bookId }).catch(() => null)
+          ? callWereadGatewayWithKey<BookmarkList>(skillKey, "/book/bookmarklist", { bookId: book.bookId }).catch(optionalWereadData)
           : Promise.resolve(null),
         book.bookId
-          ? callWereadGatewayWithKey<BookProgress>(skillKey, "/book/getprogress", { bookId: book.bookId }).catch(() => null)
+          ? callWereadGatewayWithKey<BookProgress>(skillKey, "/book/getprogress", { bookId: book.bookId }).catch(optionalWereadData)
           : Promise.resolve(null)
       ]);
       const latestHighlight = [...(highlights?.updated || [])]
@@ -494,9 +466,9 @@ export async function getReadingCardDetails(skillKey: string, bookId: string) {
   if (!bookId) return null;
   const [book, highlights, reviews, progress] = await Promise.all([
     callWereadGatewayWithKey<BookInfo>(skillKey, "/book/info", { bookId }),
-    callWereadGatewayWithKey<BookmarkList>(skillKey, "/book/bookmarklist", { bookId }).catch(() => null),
-    callWereadGatewayWithKey<MineReviewList>(skillKey, "/review/list/mine", { bookid: bookId, count: 20 }).catch(() => null),
-    callWereadGatewayWithKey<BookProgress>(skillKey, "/book/getprogress", { bookId }).catch(() => null)
+    callWereadGatewayWithKey<BookmarkList>(skillKey, "/book/bookmarklist", { bookId }).catch(optionalWereadData),
+    callWereadGatewayWithKey<MineReviewList>(skillKey, "/review/list/mine", { bookid: bookId, count: 20 }).catch(optionalWereadData),
+    callWereadGatewayWithKey<BookProgress>(skillKey, "/book/getprogress", { bookId }).catch(optionalWereadData)
   ]);
   const chapterNames = new Map(
     (highlights?.chapters || [])

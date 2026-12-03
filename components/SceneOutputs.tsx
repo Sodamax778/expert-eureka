@@ -12,6 +12,7 @@ import {
 } from "@/lib/browser-storage";
 import type { TemplateKey } from "@/lib/templates";
 import { readingCalendarLimits, weeklyReceiptLimits } from "@/lib/layout-limits";
+import { WereadAuthenticationError } from "@/lib/weread-auth";
 import { readJsonResponse } from "@/lib/client-json";
 import { applyLocalFontToSvgPreview, revokeLocalFontPreview } from "@/lib/local-font-preview";
 
@@ -287,9 +288,10 @@ export function SceneOutputs({
           fontKey: transientFont ? defaultFontKey : selectedFontKey
         })
       });
+      if (requestId !== generationId.current) return;
       const data = await readJsonResponse<GenerateResponse & { error?: string }>(
         response,
-        "生成预览失败"
+        "生成预览失败", savedSkillKey
       );
       if (!response.ok) {
         throw new Error(data.error || "生成预览失败");
@@ -328,6 +330,7 @@ export function SceneOutputs({
       setStatus(`${dataText}${calendarText}${receiptText}；场景占位已重新渲染。`);
     } catch (error) {
       if (requestId !== generationId.current) return;
+      if (error instanceof WereadAuthenticationError) { setResult(null); revokeLocalFontPreview(previewObjectUrl.current); previewObjectUrl.current = null; }
       setStatus(
         error instanceof Error && error.name === "AbortError"
           ? "预览生成超时，请点击刷新预览重试。"

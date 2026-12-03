@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   clearWereadSkillKey,
   getWereadSkillKey,
@@ -8,6 +8,7 @@ import {
   wereadAuthorizationHeaders,
   wereadKeyHint
 } from "@/lib/browser-storage";
+import { normalizeWereadSkillKey, isValidWereadSkillKey, WEREAD_AUTH_MESSAGE } from "@/lib/weread-auth";
 import { readJsonResponse } from "@/lib/client-json";
 import { trackAnonymousEvent } from "@/lib/anonymous-analytics";
 
@@ -25,6 +26,8 @@ type WereadSummary = {
 type ActivationStatus = "idle" | "verifying" | "active" | "failed";
 
 async function verifySkillKey(skillKey: string) {
+  skillKey = normalizeWereadSkillKey(skillKey);
+  if (!isValidWereadSkillKey(skillKey)) throw new Error("请粘贴完整的、以 wrk- 开头的微信读书连接码。");
   const response = await fetch("/api/connections/weread", {
     method: "POST",
     cache: "no-store",
@@ -32,7 +35,7 @@ async function verifySkillKey(skillKey: string) {
   });
   const data = await readJsonResponse<{ error?: string; message: string; summary: WereadSummary }>(
     response,
-    "微信读书 Skill 激活失败"
+    "微信读书 Skill 激活失败", skillKey
   );
   if (!response.ok) throw new Error(data.error || "微信读书 Skill 激活失败。");
   return data as { message: string; summary: WereadSummary };
@@ -46,7 +49,7 @@ async function loadSummary(skillKey: string) {
   });
   const data = await readJsonResponse<WereadSummary & { error?: string }>(
     response,
-    "查询微信读书数据失败"
+    "查询微信读书数据失败", skillKey
   );
   if (!response.ok) throw new Error(data.error || "查询微信读书数据失败。");
   return data as WereadSummary;
@@ -63,7 +66,20 @@ export function ConnectionPanel() {
   const [status, setStatus] = useState("Key 只保存在当前浏览器，不会写入服务端。");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => setConnection(localConnection()), []);
+  useEffect(() => {
+    let disposed = false;
+    const invalid = () => { setConnection({ connected: false }); setStatus(WEREAD_AUTH_MESSAGE); };
+    window.addEventListener("weread-connection-invalid", invalid);
+    const savedKey = getWereadSkillKey();
+    if (savedKey) {
+      setBusy(true); setStatus("正在验证已保存的连接...");
+      loadSummary(savedKey).then((summary) => {
+        if (!disposed && getWereadSkillKey() === savedKey) { setConnection(localConnection()); setStatus(`连接正常，查询到 ${summary.total} 本书架条目。`); }
+      }).catch((error) => { if (!disposed) { setConnection({ connected: false }); setStatus(error instanceof Error ? error.message : "暂时无法验证连接，请稍后重试。"); } })
+        .finally(() => { if (!disposed) setBusy(false); });
+    }
+    return () => { disposed = true; window.removeEventListener("weread-connection-invalid", invalid); };
+  }, []);
 
   async function saveKey() {
     setBusy(true);
@@ -144,26 +160,30 @@ export function CompactConnectionPanel() {
   const [activationStatus, setActivationStatus] = useState<ActivationStatus>("idle");
   const [busy, setBusy] = useState(false);
 
+  const refreshId = useRef(0);
   async function refreshFromBrowser() {
-    const nextConnection = localConnection();
-    setConnection(nextConnection);
-    if (!nextConnection.connected) {
-      setActivationStatus("idle");
-      setSummary(null);
-      return;
-    }
-    setActivationStatus("active");
+    const requestId = ++refreshId.current;
     const savedKey = getWereadSkillKey();
+    if (!savedKey) { setConnection({ connected: false }); setActivationStatus("idle"); setSummary(null); return; }
+    setConnection({ connected: false }); setActivationStatus("verifying"); setStatus("正在验证已保存的连接...");
     try {
-      setSummary(await loadSummary(savedKey));
-      setStatus("已读取当前微信读书书架数据。Key 仍只保存在此浏览器。 ");
+      const currentSummary = await loadSummary(savedKey);
+      if (requestId !== refreshId.current || getWereadSkillKey() !== savedKey) return;
+      setSummary(currentSummary); setConnection(localConnection()); setActivationStatus("active");
+      setStatus("连接正常，已读取微信读书书架。连接码仅保存在当前浏览器。");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "查询数据失败。");
+      if (requestId !== refreshId.current) return;
+      setConnection({ connected: false }); setSummary(null); setActivationStatus("failed");
+      setStatus(error instanceof Error ? error.message : "暂时无法验证连接，请稍后重试。");
     }
   }
-
   useEffect(() => {
-    refreshFromBrowser().catch(() => setStatus("读取浏览器连接状态失败。"));
+    const changed = () => { void refreshFromBrowser(); };
+    const invalid = () => { refreshId.current++; setConnection({ connected: false }); setSummary(null); setActivationStatus("failed"); setStatus(WEREAD_AUTH_MESSAGE); };
+    window.addEventListener("weread-connection-changed", changed);
+    window.addEventListener("weread-connection-invalid", invalid);
+    void refreshFromBrowser();
+    return () => { refreshId.current++; window.removeEventListener("weread-connection-changed", changed); window.removeEventListener("weread-connection-invalid", invalid); };
   }, []);
 
   async function activate() {
