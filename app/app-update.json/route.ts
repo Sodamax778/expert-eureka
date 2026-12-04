@@ -1,16 +1,7 @@
-// Public APK distribution is disabled. Keep webpage features independent.
-export const runtime = "nodejs";
+import version from "./version.json";
+import siteVersion from "./site-version.json";
 export const dynamic = "force-dynamic";
-
-const headers = {
-  "Cache-Control": "no-store, max-age=0",
-  "X-Content-Type-Options": "nosniff",
-};
-
-export function GET() {
-  return new Response(null, { status: 404, headers });
-}
-
-export function HEAD() {
-  return GET();
+export function GET(request: Request) {
+  const manifest = new URL(request.url).searchParams.get("channel") === "site" ? siteVersion : version;
+  return Response.json(manifest, { headers: { "Cache-Control": "no-store, max-age=0", "X-Content-Type-Options": "nosniff" } });
 }
