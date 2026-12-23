@@ -1,7 +1,7 @@
 {
   "packageName": "cn.shubing.reading.local",
-  "versionCode": 64,
-  "versionName": "1.1.2",
-  "downloadUrl": "https://github.com/Sodamax778/expert-eureka/releases/download/v1.1.2/shubing-wallpaper-1.1.2.apk",
-  "notes": "升级微信读书skill"
+  "versionCode": 74,
+  "versionName": "1.2.0",
+  "downloadUrl": "https://github.com/Sodamax778/expert-eureka/releases/download/v1.2.0/shubing-wallpaper-1.2.0.apk",
+  "notes": "更新日志：1、增加不显示私密书选项；2、增加年度书墙和年历"
 }
